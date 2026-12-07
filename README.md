@@ -1,5 +1,7 @@
 # Chess Reflex Trainer
 
+**▶ Live demo: [https://connor-js.github.io/chess-reflex-trainer/](https://connor-js.github.io/chess-reflex-trainer/)** (runs in your browser, nothing to install)
+
 A self-contained chess training app in **one HTML file**. Open it in a browser; there is no install, no server and no account.
 
 *Built November 2026 (personal project).*
