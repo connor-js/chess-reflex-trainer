@@ -1231,8 +1231,17 @@ function reviewAdd(pz){ if(!pz.dbEntry) return; const id=pz.dbId; const it=REVIE
 function reviewResult(id,clean){ const it=REVIEW[id]; if(!it) return ''; if(!clean){ it.step=0; it.due=Date.now()+REV_STEPS[0]; return 'It will come back in 10 minutes.'; }
   it.ok=(it.ok||0)+1; it.step++; if(it.step>=REV_STEPS.length){ delete REVIEW[id]; REVDONE++; return 'Mastered: removed from your review list.'; }
   it.due=Date.now()+REV_STEPS[it.step]; const dd=REV_STEPS[it.step]/864e5; return `Next review in ${dd>=1?Math.round(dd)+' day'+(dd>=2?'s':''):'10 minutes'}.`; }
-function reviewDue(){ const now=Date.now(); return Object.values(REVIEW).filter(x=>x.due<=now).sort((a,b)=>a.due-b.due); }
-function reviewGen(){ const all=Object.values(REVIEW); if(!all.length) return null; const due=reviewDue(); const it=due.length?due[0]:all.sort((a,b)=>a.due-b.due)[0];
+// A review puzzle that has been handed out (on screen or waiting in the queue) is reserved, so it cannot be picked a second time.
+// Puzzles reviewed in this visit are not offered again "early"; they come back when their next review is due.
+const REV_OUT={}, REV_DONE_NOW=new Set(); const REV_HOLD=20*60e3;
+function revReserved(id){ return REV_OUT[id]&&Date.now()-REV_OUT[id]<REV_HOLD; }
+function reviewDue(){ const now=Date.now(); return Object.values(REVIEW).filter(x=>x.due<=now&&!revReserved(x.id)).sort((a,b)=>a.due-b.due); }
+function reviewEarly(){ return Object.values(REVIEW).filter(x=>!revReserved(x.id)&&!REV_DONE_NOW.has(x.id)).sort((a,b)=>a.due-b.due); }
+function reviewAvailable(){ return reviewDue().length>0||reviewEarly().length>0; }
+function reviewNextIn(){ const t=Object.values(REVIEW).map(x=>x.due).sort((a,b)=>a-b)[0]; if(!t) return ''; const m=Math.max(1,Math.round((t-Date.now())/60e3)); return m<60?m+' minute'+(m>1?'s':''):m<1440?Math.round(m/60)+' hour'+(m>=90?'s':''):Math.round(m/1440)+' day'+(m>=2160?'s':''); }
+function reviewGen(){ const due=reviewDue(); const early=due.length?[]:reviewEarly(); const it=due.length?due[0]:early[0];
+  if(!it) return dbGen('win','30:win'); // nothing left to review right now: give a normal puzzle instead of repeating one
+  REV_OUT[it.id]=Date.now();
   const pz=dbPuzzle(it.e,it.mode,it.theme); if(!pz) { delete REVIEW[it.id]; return null; } pz.rated=null; pz.review=it.id; pz.early=!due.length;
   pz.prompt=pz.prompt.replace('</div>',` · review${pz.early?' (early)':''}</div>`); return pz; }
 defDrill(32,'Review','Puzzles you missed, brought back until you know them.',[{id:'rev',label:'Review'}],()=>reviewGen());
@@ -1512,13 +1521,14 @@ function poolTake(key){
   let i,tries=0; do{ i=rnd(arr.length); tries++; }while((used.has(i)||(tries<30&&SEENSET.has(fenKey(arr[i].fen||''))))&&tries<60); used.add(i); const pz=hydratePz(arr[i]); if(!pz) return null; const pr=k.split(':'); return {pz,d:DRILLS.find(x=>x.n===+pr[0]),id:pr[0]+':'+pr[1]}; }
 let filling=false;
 async function fillQueue(){ if(filling) return; if(S.drill&&S.drill.n>=31&&!S.mixMode) return; filling=true;
-  try{ for(let guard=0;guard<40;guard++){ const key=curKey(); const q=S.q[key]||(S.q[key]=[]); if(q.length>=3) break; const {d,m,id}=pickDrill(); const pz=await genAsync(d,m); if(curKey()===key) q.push({pz,d,id}); await new Promise(r=>setTimeout(r,20)); } }
+  try{ for(let guard=0;guard<40;guard++){ if(S.drill&&S.drill.n>=31&&!S.mixMode) break; const key=curKey(); const q=S.q[key]||(S.q[key]=[]); if(q.length>=3) break; const {d,m,id}=pickDrill(); const pz=await genAsync(d,m); if(curKey()===key) q.push({pz,d,id}); await new Promise(r=>setTimeout(r,20)); } }
   finally{ filling=false; } }
 async function pickOne(key,first){ let r=null; const q=S.q[key]; if(q&&q.length) r=q.shift();
   if(!r){ const pk=pickDrill(); if(pk.d.n<30){ const L=levelFor(pk.d,pk.m); r=poolTake(pk.id+(L>1?':'+L:'')); } }
   if(!r){ if(first) $('spin').style.display='flex'; const {d,m,id}=pickDrill(); const pz=await genAsync(d,m); r={pz,d,id}; $('spin').style.display='none'; }
   return r; }
 async function nextPuzzle(){
+  if(!S.mixMode&&S.drill&&S.drill.n===32&&!reviewAvailable()&&!(S.q[curKey()]||[]).length){ S.loading=false; const n=Object.keys(REVIEW).length; $('panel').innerHTML=`<div class="ph"><span class="tname">Review mistakes</span></div><div class="pb"><div class="prompt">All caught up</div><div class="sub">${n?`Nothing else is due right now. Your next review is in ${reviewNextIn()}.`:'Your review list is empty.'}</div><div class="acts"><button class="btn pri" id="bToday">Back to Today's session</button><button class="btn" id="bThemes2">Choose a theme</button></div></div>`; $('bToday').onclick=()=>selectTheme('plan'); $('bThemes2').onclick=openModal; return; }
   if(S.loading) return; S.loading=true; const key=curKey(); let r=await pickOne(key,true);
   for(let t=0;t<8&&r&&isSeen(r.pz);t++) r=await pickOne(key,false);
   if(curKey()!==key){ S.loading=false; return nextPuzzle(); } // theme changed while this one was being made
@@ -1546,7 +1556,7 @@ function finish(ok,msg,extra){
   S.rateMsg=''; let extra2='';
   if(slow) extra2+=`<div class="rate down">Solved in ${secs.toFixed(1)}s, over your ${SET.timer}s reflex timer, so it counts as a miss.</div>`;
   if(!S.pz._done){ S.pz._done=true; if(S.plan&&S.sess){ S.sess.n++; if(clean) S.sess.clean++; }
-    if(S.pz.review){ extra2+=`<div class="rate ${clean?'up':'down'}">Review: ${S.pz.early&&clean?'Solved early, so its schedule stays the same.':reviewResult(S.pz.review,clean)}</div>`; }
+    if(S.pz.review){ delete REV_OUT[S.pz.review]; REV_DONE_NOW.add(S.pz.review); extra2+=`<div class="rate ${clean?'up':'down'}">Review: ${S.pz.early&&clean?'Solved early, so its schedule stays the same.':reviewResult(S.pz.review,clean)}</div>`; }
     else if(S.pz.dbEntry&&!clean){ reviewAdd(S.pz); extra2+=`<div class="sub">Added to Review mistakes.</div>`; }
     if(S.rush&&!S.rush.over){ if(clean0) S.rush.score++; else { S.rush.strikes++; if(S.rush.end) S.rush.end-=10e3; } if(S.rush.mode==='surv'&&S.rush.strikes>=3) endRush(); }
     saveStore(); }
